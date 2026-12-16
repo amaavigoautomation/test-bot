@@ -1,5 +1,30 @@
 'use strict';
+// Versioned blocks are authoritative; never render the plain-text fallback a second time.
+function normalizeSunGlobal(r){
+ if(r?.contentVersion!=='sun-global-rich-v1'||!Array.isArray(r.contentBlocks))return null;
+ const parts=[];
+ const s=v=>typeof v==='string'?v:'';
+ for(const block of r.contentBlocks.slice(0,100)){
+  if(block?.type==='text'&&s(block.text).trim())parts.push({kind:'text',text:block.text});
+  else if(block?.type==='shade_gallery'&&Array.isArray(block.items)){
+   for(const item of block.items.slice(0,12)){
+    if(!item||!s(item.imageUrl)||!s(item.caption))continue;
+    let url;
+    try{url=new URL(item.imageUrl);}catch{continue;}
+    // Only original catalogue media capability URLs issued by the server.
+    if(url.protocol!=='https:'||url.username||url.password||url.port||url.search||url.hash||!/^\/api\/sun-global-media\/[a-f0-9]{64}$/.test(url.pathname))continue;
+    const delta=typeof item.deltaE==='number'&&Number.isFinite(item.deltaE)?' · Indicative ΔE: '+item.deltaE.toFixed(2):'';
+    parts.push({kind:'image',url:url.href,label:item.caption+delta});
+   }
+  }else if(block?.type==='table'&&Array.isArray(block.columns)&&Array.isArray(block.rows)){
+   if(s(block.title))parts.push({kind:'text',text:'**'+block.title+'**'});
+   parts.push({kind:'table',headers:block.columns.slice(0,9).map(s),rows:block.rows.slice(0,100).filter(Array.isArray).map(row=>row.slice(0,9).map(s))});
+  }
+ }
+ return parts.length?parts:null;
+}
 function normalize(r){
+ const structured=normalizeSunGlobal(r);if(structured)return structured;
  const out=[],seen=new Set();const str=v=>typeof v==="string"?v:typeof v==="number"?String(v):"";
  function add(v){const k=JSON.stringify(v);if(out.length<100&&!seen.has(k)){seen.add(k);out.push(v);}}
  function image(v,label=""){if(typeof v==="string"){if(v)add({kind:"image",url:v,label});return;}if(!v||typeof v!=="object")return;const u=v.imageUrl||v.image_url||v.shadeImageUrl||v.shade_image_url||v.url||v.src||v.mediaUrl||v.media_url||v.thumbnailUrl||v.publicUrl||v.dataUrl||v.data_url||(v.base64&&/^image\/(png|jpeg|webp|gif)$/.test(v.mimeType||"")?"data:"+v.mimeType+";base64,"+v.base64:"");if(typeof u==="string")add({kind:"image",url:u,label:str(v.caption||v.alt||v.productName||v.name||v.title||label)});else if(v.image)image(v.image,label);}
@@ -24,5 +49,5 @@ function tableNode(headers,rows){const w=document.createElement("div");w.classNa
 
 function markdown(text,base){const root=document.createElement("div");root.className="rich-text";const lines=String(text).split(/\r?\n/);const cells=l=>l.trim().replace(/^\||\|$/g,"").split("|").map(x=>x.trim());for(let i=0;i<lines.length;i++){let l=lines[i];if(l.includes("|")&&i+1<lines.length&&/^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i+1])){const h=cells(l),rows=[];i+=2;while(i<lines.length&&lines[i].includes("|")&&lines[i].trim())rows.push(cells(lines[i++]));i--;root.append(tableNode(h,rows));continue;}const p=document.createElement("div");if(/^#{1,4}\s/.test(l)){p.className="rich-heading";l=l.replace(/^#{1,4}\s+/,"");}let pos=0;for(const m of l.matchAll(/(!?\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*([^*\n]+)\*\*|`([^`\n]+)`)/g)){p.append(document.createTextNode(l.slice(pos,m.index)));if(m[2]){const u=safeUrl(m[3],base,m[0][0]==="!");if(u&&m[0][0]==="!")p.append(imageNode(u,m[2]));else if(u){const a=document.createElement("a");a.href=u;a.target="_blank";a.rel="noopener noreferrer";a.textContent=m[2];p.append(a);}else p.append(document.createTextNode(m[2]));}else{const t=document.createElement(m[4]?"strong":"code");t.textContent=m[4]||m[5];p.append(t);}pos=m.index+m[0].length;}p.append(document.createTextNode(l.slice(pos)));if(!l)p.append(document.createElement("br"));root.append(p);}return root;}
 
-function renderResponse(r,base,reply){const root=document.createElement("div");root.className="rich-response";let gallery=null;const parts=normalize(r);for(const p of parts){if(p.kind==="image"){const u=safeUrl(p.url,base,true);if(!u)continue;if(!gallery){gallery=document.createElement("div");gallery.className="gallery";root.append(gallery);}gallery.append(imageNode(u,p.label));continue;}gallery=null;if(p.kind==="text")root.append(markdown(p.text,base));if(p.kind==="table")root.append(tableNode(p.headers,p.rows));if(p.kind==="link"){const u=safeUrl(p.url,base);if(u){const a=document.createElement("a");a.href=u;a.target="_blank";a.rel="noopener noreferrer";a.textContent=p.label;root.append(a);}}if(p.kind==="buttons"){const row=document.createElement("div");row.className="reply-buttons";p.buttons.forEach(b=>{const el=document.createElement("button");el.className="btn alt";el.type="button";el.textContent=b.label;el.onclick=()=>{const u=safeUrl(b.url,base);if(u)window.open(u,"_blank","noopener,noreferrer");else reply(b.value||b.label);};row.append(el);});root.append(row);}}if(!root.childNodes.length)root.textContent="Webhook returned successfully. See diagnostics for unsupported fields.";return {node:root,history:parts.filter(p=>p.kind==="text").map(p=>p.text).join("\n\n")||"[Rich response]"};}
+function renderResponse(r,base,reply){const root=document.createElement("div");root.className="rich-response";let gallery=null;const parts=normalize(r);for(const p of parts){if(p.kind==="image"){const u=safeUrl(p.url,base,true);if(!u)continue;if(r?.contentVersion==='sun-global-rich-v1'&&Array.isArray(r.contentBlocks)){let permitted=false;try{const media=new URL(u),expected=new URL(base);permitted=media.origin===expected.origin&&/^\/api\/sun-global-media\/[a-f0-9]{64}$/.test(media.pathname);}catch{}if(!permitted)continue;}if(!gallery){gallery=document.createElement("div");gallery.className="gallery";root.append(gallery);}gallery.append(imageNode(u,p.label));continue;}gallery=null;if(p.kind==="text")root.append(markdown(p.text,base));if(p.kind==="table")root.append(tableNode(p.headers,p.rows));if(p.kind==="link"){const u=safeUrl(p.url,base);if(u){const a=document.createElement("a");a.href=u;a.target="_blank";a.rel="noopener noreferrer";a.textContent=p.label;root.append(a);}}if(p.kind==="buttons"){const row=document.createElement("div");row.className="reply-buttons";p.buttons.forEach(b=>{const el=document.createElement("button");el.className="btn alt";el.type="button";el.textContent=b.label;el.onclick=()=>{const u=safeUrl(b.url,base);if(u)window.open(u,"_blank","noopener,noreferrer");else reply(b.value||b.label);};row.append(el);});root.append(row);}}if(!root.childNodes.length)root.textContent="Webhook returned successfully. See diagnostics for unsupported fields.";return {node:root,history:parts.filter(p=>p.kind==="text").map(p=>p.text).join("\n\n")||"[Rich response]"};}
 if(typeof module==='object')module.exports={normalize,safeUrl};
