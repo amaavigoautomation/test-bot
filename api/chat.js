@@ -48,7 +48,7 @@ async function upstream(url, secret, method, payload) {
     return { upstreamStatus: r.status, upstreamOk: r.ok, durationMs: Date.now() - started, response: data };
   } catch (e) {
     if (e.name === 'AbortError') throw Object.assign(new Error('Webhook timed out after 25 seconds.'), { statusCode: 504 });
-    throw Object.assign(new Error('Unable to reach the Umrah webhook.'), { statusCode: 502 });
+    throw Object.assign(new Error('Unable to reach the selected tenant webhook.'), { statusCode: 502 });
   } finally { clearTimeout(timer); }
 }
 module.exports = async function handler(req, res) {
@@ -73,10 +73,15 @@ module.exports = async function handler(req, res) {
   const sessionToken=typeof body.sessionToken==='string'&&/^[a-f0-9]{64}$/.test(body.sessionToken)?body.sessionToken:undefined;
   const selected=body.selectedShade;
   const selectedShade=selected&&typeof selected.productId==='string'&&/^sg-\d{3}$/.test(selected.productId)&&['light','full','suede'].includes(selected.variant)&&Number.isFinite(selected.concentration)?{productId:selected.productId,variant:selected.variant,concentration:selected.concentration}:undefined;
-  const payload = { message: message || (attachments.length ? 'Please analyze this image.' : ''), history, ...(sessionToken?{sessionToken}:{}), ...(selectedShade?{selectedShade}:{}), ...(attachments.length ? { attachments } : {}), ...(body.conversationId ? { conversationId: String(body.conversationId).slice(0, 128) } : {}), visitor: { name: 'Test Bot', company: 'Amaavigo QA' } };
+  // Send the canonical reference field for small supported images while retaining
+  // the legacy envelope for other tenants and larger images. The live Sun Global
+  // webhook normalizes that envelope as well, without fetching external URLs.
+  const image=attachments[0];
+  const referenceImage=image&&['image/png','image/jpeg'].includes(image.mimeType)&&image.data.length<=1000000?'data:'+image.mimeType+';base64,'+image.data:undefined;
+  const payload = { message: message || (attachments.length ? 'Please analyze this image.' : ''), history, ...(referenceImage?{referenceImage}:{}), ...(sessionToken?{sessionToken}:{}), ...(selectedShade?{selectedShade}:{}), ...(attachments.length ? { attachments } : {}), ...(body.conversationId ? { conversationId: String(body.conversationId).slice(0, 128) } : {}), visitor: { name: 'Test Bot', company: 'Amaavigo QA' } };
   try {
     const result = await upstream(c.url.toString(), c.secret, action === 'verify' ? 'GET' : 'POST', action === 'verify' ? undefined : payload);
-    return send(res, 200, { success: result.upstreamOk && (action === 'verify' ? result.response.success === true : result.response.success !== false), action, credentialSource: c.source, request: { method: action === 'verify' ? 'GET' : 'POST', path: c.url.pathname, historyCount: history.length }, ...result });
+    return send(res, 200, { success: result.upstreamOk && (action === 'verify' ? result.response.success === true : result.response.success !== false), action, credentialSource: c.source, request: { method: action === 'verify' ? 'GET' : 'POST', path: c.url.pathname, historyCount: history.length, attachmentCount:attachments.length, referenceImageSent:!!referenceImage, imageMimeType:image?.mimeType }, ...result });
   } catch (e) { return send(res, e.statusCode || 502, { success: false, action, error: e.message }); }
 };
 module.exports._test = { validateUrl, safeEqual };
