@@ -1,5 +1,6 @@
 'use strict';
 const crypto = require('node:crypto');
+const { validateAttachment } = require('../lib/image-input');
 const DEFAULT_ORIGIN = 'https://leads.amaavigo.com';
 function send(res, status, data) {
   res.statusCode = status;
@@ -60,9 +61,16 @@ module.exports = async function handler(req, res) {
   let c; try { c = credentials(body); } catch (e) { return send(res, 400, { success: false, error: e.message }); }
   const action = body.action === 'verify' ? 'verify' : 'message';
   const message = String(body.message || '').trim();
-  if (action === 'message' && (!message || message.length > 4000)) return send(res, 400, { success: false, error: 'Enter a message of up to 4,000 characters.' });
+  let attachments = [];
+  if (action === 'message' && body.attachments != null) {
+    try {
+      if (!Array.isArray(body.attachments) || body.attachments.length > 1) throw Error('Attach at most one image.');
+      attachments = body.attachments.map(validateAttachment);
+    } catch(e) { return send(res, 400, { success: false, error: e.message }); }
+  }
+  if (action === 'message' && ((!message && !attachments.length) || message.length > 4000)) return send(res, 400, { success: false, error: 'Enter a message of up to 4,000 characters or attach an image.' });
   const history = Array.isArray(body.history) ? body.history.slice(-10).map(x => ({ role: x.role === 'assistant' ? 'assistant' : 'user', content: String(x.content || '').trim().slice(0, 2000) })).filter(x => x.content) : [];
-  const payload = { message, history, ...(body.conversationId ? { conversationId: String(body.conversationId).slice(0, 128) } : {}), visitor: { name: 'Test Bot', company: 'Amaavigo QA' } };
+  const payload = { message: message || (attachments.length ? 'Please analyze this image.' : ''), history, ...(attachments.length ? { attachments } : {}), ...(body.conversationId ? { conversationId: String(body.conversationId).slice(0, 128) } : {}), visitor: { name: 'Test Bot', company: 'Amaavigo QA' } };
   try {
     const result = await upstream(c.url.toString(), c.secret, action === 'verify' ? 'GET' : 'POST', action === 'verify' ? undefined : payload);
     return send(res, 200, { success: result.upstreamOk && (action === 'verify' ? result.response.success === true : result.response.success !== false), action, credentialSource: c.source, request: { method: action === 'verify' ? 'GET' : 'POST', path: c.url.pathname, historyCount: history.length }, ...result });
